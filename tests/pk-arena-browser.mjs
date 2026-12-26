@@ -12,7 +12,7 @@ import { chromium } from "playwright";
 import { createPartyServer } from "../server/party-server.mjs";
 import { createPkArena } from "../server/pk-arena.mjs";
 import { pkKit } from "../server/pk-arena-kit.mjs";
-import { pkNid } from "../ro-survivors-frontend-2026-12-02/extensions/pk-arena/protocol.js";
+import { PK_HALL, pkNid } from "../ro-survivors-frontend-2026-12-02/extensions/pk-arena/protocol.js";
 import { townRealtimeFixture } from "./fixtures/town-realtime.mjs";
 
 const PARTS = ["gate", "arena"], part = process.argv[2];
@@ -185,8 +185,12 @@ try {
   await e.page.waitForTimeout(500); const gatePrompt = await openNpc(e); await e.page.waitForTimeout(500); await e.shot("south-gate");
   await gatePrompt.click(); await e.page.locator("#pka-entry-status").filter({ hasText: "填房號的場有 1 人" }).waitFor();
   assert.deepEqual(await e.page.locator("#pka-entry-crowds div").allInnerTexts().then(all => all.map(text => text.replace(/\s+/g, " "))), ["未滿 2000 0 人", "2000–2499 1 人", "2500 以上 1 人"]);
-  assert.match(await e.page.locator("#pka-entry-crowds .own").innerText(), /未滿 2000/); await e.shot("entry-crowds"); await e.page.locator("#pka-entry-pick:not(:disabled)").click();
-  await skillWindow(e); await autoPicks(e);
+  assert.match(await e.page.locator("#pka-entry-crowds .own").innerText(), /未滿 2000/); await e.shot("entry-crowds"); e.link.down = true; await e.page.locator("#pka-entry-pick:not(:disabled)").click();
+  // The hall from the first picture on, also while the service has not answered yet: never the city around it.
+  const inHall = () => e.page.evaluate(({ x0, x1, y0, y1 }) => { const { player } = window.pkTest.world(); return player.x >= x0 && player.x <= x1 && player.y >= y0 && player.y <= y1 && Math.hypot(player.view.x - player.x, player.view.y - player.y) < 40; }, PK_HALL);
+  await e.page.locator("#pka-notice").filter({ hasText: "正在連線到 PK 場" }).waitFor({ timeout: 60000 }); assert.ok(await inHall()); await e.page.waitForTimeout(300); await e.shot("connecting"); e.link.down = false;
+  await skillWindow(e); assert.ok(await inHall()); await e.shot("choosing"); check("the wait for the service is in the hall, not in the city");
+  await autoPicks(e);
   await e.page.waitForFunction(() => window.pkTest.arena()?.state.entered, null, { timeout: 60000 });
   assert.equal(pkArena.rooms.size, 4, "the public room is another room"); assert.equal(seat("商人戊").room.players.size, 1);
   assert.deepEqual(pkArena.status().levels, [1, 1, 1]); await e.page.locator("#pka-board").filter({ hasText: "戰力 未滿 2000" }).waitFor();
@@ -323,6 +327,11 @@ try {
     await until(async () => (await b.state()).locked === seat("獵人丙").id);
     assert.match(await b.page.locator("#pka-target").innerText(), /獵人丙/);
     assert.equal(await b.page.evaluate(() => window.pkTest.world().movePath), null, "the click did not also walk");
+    const ring = await b.page.waitForFunction(() => {
+      const g = window.pkTest.world(), { people, locked } = g.modScene.state;
+      const { view } = people.find(p => p.id === locked).avatar.player;
+      return g.world3d.groundSprites.find(r => r.visible && r.size === 86 && r.x === view.x && r.y === view.y);
+    });
     await b.shot("locked");
     const aimed = await b.page.evaluate(() => { const g = window.pkTest.world(); return [g.nearestEnemies(1, 600)[0], g.priorityEnemies(1, 600)[0], g.priorityEnemiesOrVisible(1, 600)[0], g.randomEnemiesOrVisible(1, 600)[0], g.randomVisibleEnemies(1)[0], g.clusterSpot(90).e, g.clusterTargets(1, 90)[0], g.strongestVisibleEnemies(1)[0], g.nearestEnemy(600), g.clusterTarget()].map(e => e.nid); });
     assert.deepEqual(aimed, Array(10).fill(pkNid(seat("獵人丙").id)));
@@ -355,7 +364,13 @@ try {
     await b.page.evaluate(() => { window.pkTest.world().movePath = null; });
     await put(b, 2000, 1600); await b.page.waitForTimeout(400);
     await b.page.locator("#pka-target button").click(); assert.equal((await b.state()).locked, null);
+    await b.page.waitForFunction(r => !r.visible, ring);
     await b.page.keyboard.press("Tab"); assert.equal((await b.state()).locked, seat("騎士甲").id);
+    await b.page.waitForFunction(r => {
+      const { people, locked } = window.pkTest.arena().state, { view } = people.find(p => p.id === locked).avatar.player;
+      return r.visible && r.mesh.position.x === view.x && r.mesh.position.z === view.y;
+    }, ring);
+    check("the same ground marker follows the new player's feet and hides on unlock");
     await b.page.locator("#pka-target button").click(); assert.equal((await b.state()).locked, null);
     await b.page.locator("#pka-board button", { hasText: "獵人丙" }).click(); assert.equal((await b.state()).locked, seat("獵人丙").id);
     // Allies cannot be locked.
@@ -390,11 +405,25 @@ try {
   // --- A dropped connection: same place, same score, still locked
   const slot = seat("巫師乙").id, target = (await b.state()).locked, deaths = seat("巫師乙").deaths;
   for (const p of [...pkArena.rooms.values()][0].players.values()) p.protect = Infinity;
+  const totals = [...seat("巫師乙").damage.values()];
+  assert.ok(totals.length >= 2);
+  const damage = () => b.page.evaluate(() => {
+    const g = window.pkTest.world();
+    return [...g.dmgLog].map(([id, parts]) => [id, parts.get("Golpe"), g.dmgMax.get(id + "|Golpe")]);
+  });
+  await b.page.keyboard.press("k");
+  await until(async () => await b.page.locator("#dps .dps-row").count() === totals.length);
+  assert.deepEqual(await damage(), totals);
+  assert.equal(await b.page.locator("#dps .dps-empty").count(), 0);
+  assert.doesNotMatch(await b.page.locator("#dps").innerText(), /其他/);
+  await b.shot("damage"); await b.page.keyboard.press("k");
   b.link.down = true; for (const ws of b.link.open) await ws.close({ code: 1011 }).catch(() => {});
   await b.page.locator("#pka-notice").filter({ hasText: "重新連線中" }).waitFor(); await b.shot("lost");
   b.link.down = false;
   await until(async () => (await b.state()).online, 15000);
   assert.deepEqual([(await b.state()).id, (await b.state()).locked, seat("巫師乙").deaths], [slot, target, deaths]);
+  assert.deepEqual(await damage(), totals);
+  check("the damage panel matches the server per skill, including after reconnect");
   check("a dropped player returns to the same place, score and lock");
   // Defeated, dropped, and revived before the connection is back.
   const fallen = seat("巫師乙");
