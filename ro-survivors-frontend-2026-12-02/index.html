@@ -1,6 +1,17 @@
 <!doctype html>
 <html lang="en" translate="no" data-game-mode="standalone" data-pvp-fair-ui="false">
   <head>
+    <script>
+  if (sessionStorage.getItem("ro_auth") !== "ok") {
+    const pwd = prompt("請輸入專屬通行密碼：");
+    if (pwd === "0916") {
+      sessionStorage.setItem("ro_auth", "ok");
+    } else {
+      document.documentElement.innerHTML = "<h2 style='text-align:center;margin-top:20%;font-family:sans-serif;'>密碼錯誤，無法進入遊戲</h2>";
+      window.stop();
+    }
+  }
+</script>
     <meta charset="UTF-8" />
     <!-- el juego trae su propio inglés: el traductor del navegador rompía textos («+1 VIT» salía como «+1 years») -->
     <meta name="google" content="notranslate" />
